@@ -1,9 +1,14 @@
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 import requests
 from bs4 import BeautifulSoup
-from datetime import datetime
-import json
-from collections import defaultdict
-from zoneinfo import ZoneInfo
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
 
 from gtfs_time import datetime_to_gtfs_minutes, minutes_to_gtfs_time
 
@@ -17,12 +22,30 @@ STOP_TIMEZONES = {
     "Villach": ZoneInfo("Europe/Vienna"),
     "Edirne": ZoneInfo("Europe/Istanbul"),
 }
+TRIP_SELECTOR = ".calc-day, [data-dep], [data-arr]"
+SEASON_END = re.compile(
+    r"\bSaisons?\s+(?:endet|endete)\s+am\s+(\d{1,2}\.\d{1,2}\.\d{4})"
+    r"(?=\s|[.,!?]|$)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class SeasonBreak:
+    end: date
+    next_year: int
+    notice: str
 
 
 def fetch_html(url):
     print(f"🔄 Lade HTML von {url} ...")
-    resp = requests.get(url)
-    resp.raise_for_status()
+    with requests.Session() as session:
+        retries = Retry(
+            total=2, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504),
+        )
+        session.mount("https://", HTTPAdapter(max_retries=retries))
+        resp = session.get(url, timeout=(10, 30))
+        resp.raise_for_status()
     print("✅ HTML geladen")
     return resp.text
 
@@ -72,6 +95,8 @@ def calculate_gtfs_times(dep_str, arr_str, direction):
         service_date,
         AGENCY_TIMEZONE,
     )
+    if arr_minutes <= dep_minutes:
+        raise ValueError("Ankunft liegt vor oder auf der Abfahrt")
 
     dep_gtfs = minutes_to_gtfs_time(dep_minutes, with_seconds=False)
     arr_gtfs = minutes_to_gtfs_time(arr_minutes, with_seconds=True)
@@ -99,33 +124,29 @@ def _extract_richtung(block):
     return None
 
 
-def parse_timetable(html):
-    soup = BeautifulSoup(html, "html.parser")
-    grouped = defaultdict(list)
+def parse_timetable(soup):
+    grouped = defaultdict(set)
+    trip_nodes = soup.select(TRIP_SELECTOR)
 
-    for block in soup.select(".card.fp-card"):
+    for trip in trip_nodes:
+        block = trip.find_parent(class_="fp-card")
+        if block is None:
+            raise ValueError("Fahrplaneintrag außerhalb einer Optima-Fahrplankarte")
         richtung = _extract_richtung(block)
-        if not richtung:
-            continue
+        dep_str = trip.get("data-dep")
+        arr_str = trip.get("data-arr")
+        if not richtung or not dep_str or not arr_str:
+            raise ValueError("Fahrplaneintrag ohne Richtung, Abfahrt oder Ankunft")
+        try:
+            gtfs_departure, gtfs_arrival, service_date = calculate_gtfs_times(
+                dep_str, arr_str, richtung
+            )
+        except ValueError as error:
+            raise ValueError(f"Ungültiger Fahrplaneintrag: {richtung}, {dep_str}, {arr_str}") from error
 
-        for trip in block.select(".calc-day"):
-            dep_str = trip.get("data-dep")
-            arr_str = trip.get("data-arr")
-            if not dep_str or not arr_str:
-                continue
-
-            try:
-                gtfs_departure, gtfs_arrival, service_date = calculate_gtfs_times(
-                    dep_str, arr_str, richtung
-                )
-            except ValueError:
-                continue
-
-            # Nach den tatsaechlichen GTFS-Zeiten gruppieren. Eine Fahrt ueber
-            # einen DST-Wechsel landet dadurch automatisch in einer eigenen
-            # Variante, falls sich ihre verstrichene Gesamtzeit unterscheidet.
-            key = (richtung, gtfs_departure, gtfs_arrival)
-            grouped[key].append(service_date)
+        # Die GTFS-Zeiten schließen unterschiedliche Laufzeiten bei Zeitumstellungen ein.
+        key = (richtung, gtfs_departure, gtfs_arrival)
+        grouped[key].add(service_date)
 
     result = []
     for (richtung, gtfs_departure, gtfs_arrival), dates in grouped.items():
@@ -140,10 +161,33 @@ def parse_timetable(html):
     return result
 
 
-def main():
-    html = fetch_html(URL)
-    grouped_fahrten = parse_timetable(html)
+def parse_source(html):
+    soup = BeautifulSoup(html, "html.parser")
+    main = soup.select_one("main#ote-main")
+    scope = main or soup
+    trips = parse_timetable(scope)
+    if trips:
+        return trips, None
 
+    if main is not None:
+        for paragraph in main.find_all("p"):
+            end_text = " ".join(paragraph.stripped_strings)
+            match = SEASON_END.search(end_text)
+            if not match:
+                continue
+            season_end = datetime.strptime(match[1], "%d.%m.%Y").date()
+            next_year = season_end.year + 1
+            program = re.compile(rf"\b(?:Saison|Programm)\s+{next_year}\b", re.IGNORECASE)
+            for sibling in paragraph.find_next_siblings("p"):
+                announcement = " ".join(" ".join(sibling.stripped_strings).split())
+                if program.search(announcement):
+                    notice = f"{' '.join(end_text.split())} {announcement}"
+                    return [], SeasonBreak(season_end, next_year, notice)
+
+    raise ValueError("Weder Optima-Fahrten noch ein eindeutiger Saisonhinweis im Fahrplanbereich")
+
+
+def write_timetable(grouped_fahrten):
     with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
         json.dump(grouped_fahrten, f, ensure_ascii=False, indent=2)
 
@@ -156,6 +200,14 @@ def main():
             f"{entry['abfahrt_uhrzeit']} → {entry['gtfs_arrival']}"
         )
         print(f"   🗓️ Verkehrstage ({len(entry['verkehrstage'])}): {', '.join(entry['verkehrstage'])}\n")
+
+
+def main():
+    trips, season_break = parse_source(fetch_html(URL))
+    if season_break:
+        print(f"Winterpause seit Saisonende {season_break.end:%d.%m.%Y}, Programm {season_break.next_year} angekündigt")
+        return
+    write_timetable(trips)
 
 
 if __name__ == "__main__":

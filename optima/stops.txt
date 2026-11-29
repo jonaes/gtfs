@@ -7,4 +7,4 @@ TOVARNIK,Tovarnik,,45.155487,19.148558,Europe/Belgrade
 SID,Šid,,45.117524,19.221675,Europe/Belgrade
 BEOGRAD,Beograd Centar,,44.793653,20.453131,Europe/Belgrade
 NIS,Niš,,43.316638,21.877459,Europe/Belgrade
-DIMITROVGRAD,Dimitrovgrad,,43.011167,22.764895,Europe/Sofia
+DIMITROVGRAD,Dimitrovgrad,,43.011167,22.764895,Europe/Belgrade

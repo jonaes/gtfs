@@ -1,42 +1,56 @@
-# Creates feed_info.txt
-# with dynamic data for start_date and end_date and version
-# and static data for the other fields
-#
+import csv
+import io
+from datetime import datetime, timedelta, timezone
 
-import pandas as pd
-from datetime import datetime, timedelta
+from dl_timetable import AGENCY_TIMEZONE
+from feed_report import read_departures
 
-CALENDAR_DATES_FILE = "calendar_dates.txt"
+CHECK_INTERVAL_DAYS = 7
 OUTPUT_FILE = "feed_info.txt"
 
-def generate_feed_info():
-    print(f"📂 Lade {CALENDAR_DATES_FILE} ...")
-    df = pd.read_csv(CALENDAR_DATES_FILE)
 
-    # set feed validity
-    ## start: first trip or today
-    today_int = int(datetime.now().strftime("%Y%m%d"))
-    earliest_int = df["date"].astype(int).min()
-    start_date = min(today_int, earliest_int)  
-    
-    ## end: last trip plus 120 days                          
-    last_date = pd.to_datetime(df["date"].astype(str), format="%Y%m%d").max()
-    end_date = int((last_date + timedelta(days=120)).strftime("%Y%m%d"))
+def encode_feed_info(info):
+    content = io.StringIO(newline="")
+    writer = csv.DictWriter(content, fieldnames=list(info), lineterminator="\n")
+    writer.writeheader()
+    writer.writerow(info)
+    return content.getvalue().encode("utf-8")
 
-    version_stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
 
-    info = pd.DataFrame([{
+def feed_version(checked_at):
+    return checked_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S")
+
+
+def generate_feed_info(checked_at=None):
+    if checked_at is None:
+        checked_at = datetime.now(AGENCY_TIMEZONE)
+
+    def read_table(name):
+        with open(name, encoding="utf-8-sig", newline="") as handle:
+            return list(csv.DictReader(handle))
+
+    departures = read_departures(read_table)
+    first_day = min(trip.service_date for trip in departures)
+    last_arrival = max(trip.arrival.astimezone(AGENCY_TIMEZONE).date() for trip in departures)
+    today = checked_at.astimezone(AGENCY_TIMEZONE).date()
+    if last_arrival < today:
+        raise ValueError("Optima liefert nur vergangene Fahrten, der Saisonhinweis fehlt")
+
+    # Bridge the next weekly source check. Transitous checks the end date at midnight.
+    valid_to = last_arrival + timedelta(days=CHECK_INTERVAL_DAYS + 1)
+    info = {
         "feed_publisher_name": "No official feed",
         "feed_publisher_url": "https://github.com/jonaes/gtfs/",
         "feed_lang": "de",
-        "feed_start_date": start_date,
-        "feed_end_date": end_date,
-        "feed_version": version_stamp,
-        "feed_contact_email": ""
-    }])
+        "feed_start_date": f"{min(today, first_day):%Y%m%d}",
+        "feed_end_date": f"{valid_to:%Y%m%d}",
+        "feed_version": feed_version(checked_at),
+        "feed_contact_email": "",
+    }
+    with open(OUTPUT_FILE, "wb") as handle:
+        handle.write(encode_feed_info(info))
+    print(f"{OUTPUT_FILE} geschrieben ({info['feed_version']})")
 
-    info.to_csv(OUTPUT_FILE, index=False)
-    print(f"✅ {OUTPUT_FILE} erstellt mit Version {version_stamp}")
 
 if __name__ == "__main__":
     generate_feed_info()
