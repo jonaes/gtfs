@@ -58,7 +58,7 @@ class PublishTests(unittest.TestCase):
         previous.write_bytes(self.original)
         with ZipFile(self.feed) as archive, ZipFile(previous) as original:
             info = read_zip_table(archive, "feed_info.txt")[0]
-            self.assertEqual(info["feed_end_date"], "20261220")
+            self.assertEqual(info["feed_end_date"], "20270313")
             self.assertEqual(info["feed_start_date"], "20260425")
             for name in original.namelist():
                 if name != "feed_info.txt":
@@ -67,6 +67,12 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Winterpause bestätigt", report)
         self.assertIn("1 insgesamt, davon 0", report)
         self.assertIn("15.11.2026 12:00", report)
+
+    def test_confirmed_late_winter_extends_past_baseline(self):
+        late_winter = datetime(2027, 3, 8, 14, tzinfo=AGENCY_TIMEZONE)
+        publish(WINTER_NOTICE, late_winter, self.output)
+        with ZipFile(self.feed) as archive:
+            self.assertEqual(read_zip_table(archive, "feed_info.txt")[0]["feed_end_date"], "20270329")
 
     def test_new_schedule_takes_precedence_over_winter_notice(self):
         html = WINTER_NOTICE.replace("</main>", TRIP_MARKUP + "</main>")

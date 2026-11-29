@@ -15,6 +15,7 @@ from process_timetable import main as process_timetable
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "output"
 ZIP_NAME = "optima_gtfs.zip"
 WINTER_VALIDITY_DAYS = 3 * CHECK_INTERVAL_DAYS
+WINTER_BASELINE_DAYS = 120
 
 
 def refresh_winter_feed(previous, target, season_break, checked_at):
@@ -38,7 +39,9 @@ def refresh_winter_feed(previous, target, season_break, checked_at):
             raise ValueError("Das veröffentlichte GTFS enthält noch zukünftige Abfahrten")
 
         info = read_zip_table(source, "feed_info.txt")[0]
-        valid_to = min(today + timedelta(days=WINTER_VALIDITY_DAYS), stale_on)
+        baseline = last_day + timedelta(days=WINTER_BASELINE_DAYS)
+        rolling_end = today + timedelta(days=WINTER_VALIDITY_DAYS)
+        valid_to = min(max(baseline, rolling_end), stale_on)
         info["feed_end_date"] = f"{valid_to:%Y%m%d}"
         info["feed_version"] = feed_version(checked_at)
         with ZipFile(target, "w") as archive:
