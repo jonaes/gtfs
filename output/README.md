@@ -2,7 +2,7 @@
 
 [GTFS herunterladen](optima_gtfs.zip) · [Fahrplanquelle](https://optimatours.de/timetable)
 
-- **Stand** 07.12.2026, 16:30 CET
+- **Stand** 14.12.2026, 21:58 CET
 - **Status** Winterpause bestätigt
 - **Feed gültig** 25.04.2026 bis 13.03.2027
 - **Abfahrten im Feed** 52 insgesamt, davon 0 ab Berichtszeitpunkt
